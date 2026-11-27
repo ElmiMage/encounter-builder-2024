@@ -1,0 +1,26 @@
+<form class="enhance-monster-dialog">
+  <p><strong>{{monsterName}}</strong>{{#if splitNotice}} <span>(one creature from a stack of {{count}})</span>{{/if}}</p>
+  <fieldset><legend>Quick Presets</legend>
+    {{#each presets}}<label><input type="radio" name="enhancementPreset" value="{{this.value}}" {{#if this.selected}}checked{{/if}}>{{this.label}}</label>{{/each}}
+  </fieldset>
+  <fieldset><legend>Custom Adjustments</legend>
+    <div class="enhance-grid">
+      {{#each abilities}}<label>{{this.label}} <select name="ability-{{this.key}}">{{#each this.options}}<option value="{{this.value}}" {{#if this.selected}}selected{{/if}}>{{this.value}}</option>{{/each}}</select></label>{{/each}}
+      <label>Hit Points (flat) <input type="number" name="hpFlat" value="{{custom.hpFlat}}" step="1"></label>
+      <label>Hit Points (%) <input type="number" name="hpPercent" value="{{custom.hpPercent}}" min="-99" step="1"></label>
+      <label>Armor Class Bonus <select name="ac">{{#each acOptions}}<option value="{{this.value}}" {{#if this.selected}}selected{{/if}}>{{this.label}}</option>{{/each}}</select></label>
+      <label>Attack Bonus <select name="attack">{{#each attackOptions}}<option value="{{this.value}}" {{#if this.selected}}selected{{/if}}>{{this.label}}</option>{{/each}}</select></label>
+      <label>Damage Bonus <select name="damage">{{#each damageOptions}}<option value="{{this.value}}" {{#if this.selected}}selected{{/if}}>{{this.label}}</option>{{/each}}</select></label>
+      <label>Movement Speed Bonus (ft) <select name="movement">{{#each movementOptions}}<option value="{{this.value}}" {{#if this.selected}}selected{{/if}}>{{this.value}}</option>{{/each}}</select></label>
+    </div>
+    <p class="enhance-hint">Additional damage per eligible hit.</p>
+  </fieldset>
+  <section class="enhancement-preview" {{#unless showPreview}}hidden{{/unless}}><strong>Enhancement Preview</strong>
+    <p class="preset-preview">{{presetPreview}}</p>
+    <h4 class="preset-effects-heading">Preset Effects</h4><div class="enhancement-tiles preset-effect-tiles">{{#each presetEffects}}<div class="enhancement-tile"><span>{{this.label}}</span><b>{{this.before}} → {{this.after}}</b></div>{{/each}}</div>
+    <h4 class="custom-bonuses-heading">Custom Bonuses</h4><div class="enhancement-tiles custom-bonus-tiles">{{#each customBonuses}}<div class="enhancement-tile"><span>{{this.label}}</span><b>{{this.before}} → {{this.after}}</b></div>{{/each}}</div>
+    {{#if previewSummary}}<p>{{previewSummary}}</p>{{/if}}
+  </section>
+  <p class="hint">Enhancements may increase encounter difficulty without changing XP.</p>
+  <footer><button type="button" data-action="applyEnhancements">Apply</button><button type="button" data-action="resetEnhancements">Reset Enhancements</button><button type="button" data-action="cancelEnhancements">Cancel</button></footer>
+</form>

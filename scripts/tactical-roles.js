@@ -2,9 +2,29 @@
 export const TACTICAL_ROLES = Object.freeze(["defender", "brute", "skirmisher", "artillery", "controller", "support"]);
 export const TACTICAL_ROLE_LABELS = Object.freeze({ defender: "Defender", brute: "Brute", skirmisher: "Skirmisher", artillery: "Artillery", controller: "Controller", support: "Support" });
 
+/** Canonical document UUID used by role cache/UI; never fall back to display names or legacy short refs. */
+export function getTacticalRoleDocumentUuid(monster) {
+  const uuid = monster?.documentUuid;
+  if (typeof uuid !== "string" || !uuid.trim()) return null;
+  const parts = uuid.split(".");
+  if (parts[0] === "Actor" && parts.length === 2 && parts[1]) return uuid;
+  if (parts[0] === "Compendium" && parts.length >= 5 && parts.at(-2) === "Actor" && parts.at(-1)) return uuid;
+  return null;
+}
+
+/** Read old short-UUID overrides until the GM next saves/clears that correction. */
+export function getTacticalRoleOverride(overrides, monster) {
+  if (!monster || !overrides) return undefined;
+  const canonicalUuid = getTacticalRoleDocumentUuid(monster);
+  return (canonicalUuid ? overrides[canonicalUuid] : undefined) ?? overrides[monster.uuid];
+}
+
 /** Return only uncached entries unless the GM explicitly requests a refresh. */
 export function getTacticalRoleLoadPlan(monsters, cache, refresh = false) {
-  return monsters.filter((monster) => refresh || !cache.has(monster.uuid));
+  return monsters.filter((monster) => {
+    const uuid = getTacticalRoleDocumentUuid(monster);
+    return uuid && (refresh || !cache.has(uuid));
+  });
 }
 
 export const TACTICAL_CR_BANDS = Object.freeze([[0, 2.5], [3, 4.5], [5, 6.5], [7, 10], [11, 16], [17, Infinity]]);

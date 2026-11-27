@@ -130,6 +130,18 @@ export function getPackSourceLabel(pack) {
   return packLabel;
 }
 
+/** Ask Foundry for the canonical Actor UUID instead of guessing its structure. */
+export function getCanonicalActorUuid(pack, documentId) {
+  if (pack?.documentName !== "Actor" || typeof pack.getUuid !== "function" || typeof documentId !== "string" || !documentId.trim()) return null;
+  try {
+    const uuid = pack.getUuid(documentId);
+    const parts = typeof uuid === "string" ? uuid.split(".") : [];
+    return parts[0] === "Compendium" && parts.length >= 5 && parts.at(-2) === "Actor" && parts.at(-1) === documentId ? uuid : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Returns metadata only for Actor compendiums that actually contain at
  * least one monster (NPC with a CR) — filters out PC-only folders,
@@ -213,8 +225,17 @@ export async function loadMonsterIndex(collectionIds = null) {
         }
       }
 
+      const documentUuid = getCanonicalActorUuid(pack, entry._id);
+      if (!documentUuid) {
+        console.warn(`Encounter Builder | invalid canonical Actor UUID for "${entry.name}" in "${pack.collection}", skipping`);
+        continue;
+      }
       monsters.push({
+        // `uuid` is retained as the legacy source reference used by saved
+        // presets, deployment flags and variant reuse. Tactical-role cache,
+        // overrides and UI use the official canonical documentUuid.
         uuid: `Compendium.${pack.collection}.${entry._id}`,
+        documentUuid,
         id: entry._id,
         name: entry.name,
         img: entry.img,

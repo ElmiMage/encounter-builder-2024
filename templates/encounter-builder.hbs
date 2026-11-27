@@ -57,6 +57,68 @@
     <p class="assistant-handoff-note">GM Assistant plan: {{assistantHandoff.roomCode}} – {{assistantHandoff.roomName}} · {{assistantHandoff.monsterCount}} creatures preselected. Existing tokens are unchanged; deployment is separate.</p>
   {{/if}}
 
+  <section class="encounter-composition">
+    <div class="composition-heading">
+      <h3>Encounter Composition</h3>
+      <button type="button" class="inline-help-icon" data-action="showHelp" title="Encounter composition help" aria-label="Help: encounter composition">?</button>
+      <label class="count-field">Total Count
+        <select name="desiredCount">
+          {{#each desiredCountOptions}}<option value="{{this}}" {{#if (eq this ../desiredCount)}}selected{{/if}}>{{this}}</option>{{/each}}
+        </select>
+      </label>
+      <label>Auto-Fill strategy
+        <select name="compositionMode">
+          <option value="combatTypes" {{#if (eq compositionMode "combatTypes")}}selected{{/if}}>Frontline / Backline / Caster</option>
+          <option value="legacyRoles" {{#if (eq compositionMode "legacyRoles")}}selected{{/if}}>Legacy role constraints</option>
+          <option value="unconstrained" {{#if (eq compositionMode "unconstrained")}}selected{{/if}}>Unconstrained</option>
+        </select>
+      </label>
+      <label class="boss-mode-toggle"><input type="checkbox" name="bossMode" {{#if bossMode}}checked{{/if}} /> Boss Encounter</label>
+      <button type="button" data-action="autoFill">Auto-Fill Encounter</button>
+    </div>
+    {{#if (eq compositionMode "combatTypes")}}
+      <div class="combat-type-distribution">
+        {{#each combatTypeRows}}
+          <label>{{this.label}} slots
+            <input type="number" name="{{this.type}}Slots" min="0" max="{{../desiredCount}}" step="1" value="{{this.count}}" />
+          </label>
+        {{/each}}
+      </div>
+    {{/if}}
+    {{#if (eq compositionMode "legacyRoles")}}
+      <details class="legacy-role-controls">
+        <summary>Legacy role constraints (Brute / Tank / Skirmisher / Cleric / Caster)</summary>
+        <div class="role-constraint-builder" title="Reserve Auto-Fill slots for legacy CR-relative roles. Unavailable roles are reported and filled neutrally.">
+          <label class="role-constraint-add">Roles{{#if bossMode}} (adds){{/if}}
+            <select name="roleConstraintDraftRole">
+              {{#each availableRoles}}<option value="{{this.value}}" {{#if (eq ../roleConstraintDraftRole this.value)}}selected{{/if}}>{{this.label}}</option>{{/each}}
+            </select>
+            <select name="roleConstraintDraftCount" {{#unless roleConstraintDraftCountOptions.length}}disabled{{/unless}}>
+              {{#each roleConstraintDraftCountOptions}}<option value="{{this}}" {{#if (eq this ../roleConstraintDraftCount)}}selected{{/if}}>{{this}}</option>{{/each}}
+            </select>
+          </label>
+          <button type="button" class="square-btn" data-action="addRoleConstraint" {{#unless roleConstraintDraftCountOptions.length}}disabled title="No Count slots left to reserve"{{else}}title="Add this role constraint"{{/unless}}>+</button>
+          {{#each roleConstraints}}
+            <span class="role-constraint-chip">{{this.count}}× {{this.label}}<button type="button" data-action="removeRoleConstraint" data-role="{{this.role}}" title="Remove this constraint">×</button></span>
+          {{/each}}
+        </div>
+      </details>
+    {{/if}}
+  </section>
+  {{#if compositionOverflow}}
+    <p class="auto-fill-warning">Combat-type slots exceed Total Count. Reduce Frontline, Backline or Caster before Auto-Fill.</p>
+  {{/if}}
+  {{#if (and (eq compositionMode "legacyRoles") roleConstraintOverflow)}}
+    <p class="auto-fill-warning">Role counts above add up to more than Count — Auto-Fill will trim the excess.</p>
+  {{/if}}
+
+  {{#if autoFillWarning}}
+    <p class="auto-fill-warning">{{autoFillWarning}}</p>
+  {{/if}}
+
+  <div class="builder-columns">
+
+    <section class="monster-browser">
   <details class="compendium-tree" data-tree="encounter" {{#if compendiumTreeOpen}}open{{/if}}>
     <summary>Compendiums ({{compendiums.length}} packs)</summary>
     {{#each groupedCompendiums}}
@@ -78,65 +140,7 @@
     {{/each}}
   </details>
 
-  <section class="auto-fill-controls">
-    <label class="count-field">
-      Count
-      <select name="desiredCount">
-        {{#each desiredCountOptions}}
-          <option value="{{this}}" {{#if (eq this ../desiredCount)}}selected{{/if}}>{{this}}</option>
-        {{/each}}
-      </select>
-    </label>
-    <label>
-      Creature Type
-      <select name="creatureTypeFilter">
-        <option value="any" {{#if (eq creatureTypeFilter "any")}}selected{{/if}}>Any</option>
-        {{#each creatureTypes}}
-          <option value="{{this}}" {{#if (eq ../creatureTypeFilter this)}}selected{{/if}}>{{humanize this}}</option>
-        {{/each}}
-      </select>
-    </label>
-    <button type="button" data-action="autoFill">Auto-Fill Remaining</button>
-    <label class="boss-mode-toggle">
-      <input type="checkbox" name="bossMode" {{#if bossMode}}checked{{/if}} />
-      Boss Encounter
-    </label>
 
-    <div class="role-constraint-builder" title="Reserve Auto-Fill slots for monsters tagged with a role (see Compute Roles above) — any slots left over out of Count above fill unconstrained from the whole pool, same as plain Auto-Fill{{#if bossMode}}. One Count slot always goes to the boss itself, never role-constrained — only the remaining slots (the supporting adds) can be reserved here{{/if}}">
-      <label class="role-constraint-add">
-        Roles{{#if bossMode}} (adds){{/if}}
-        <select name="roleConstraintDraftRole">
-          {{#each availableRoles}}
-            <option value="{{this.value}}" {{#if (eq ../roleConstraintDraftRole this.value)}}selected{{/if}}>{{this.label}}</option>
-          {{/each}}
-        </select>
-        <select name="roleConstraintDraftCount" {{#unless roleConstraintDraftCountOptions.length}}disabled{{/unless}}>
-          {{#each roleConstraintDraftCountOptions}}
-            <option value="{{this}}" {{#if (eq this ../roleConstraintDraftCount)}}selected{{/if}}>{{this}}</option>
-          {{/each}}
-        </select>
-      </label>
-      <button type="button" class="square-btn" data-action="addRoleConstraint" {{#unless roleConstraintDraftCountOptions.length}}disabled title="No Count slots left to reserve — raise Count or remove a constraint first"{{else}}title="Add this role constraint"{{/unless}}>+</button>
-      {{#each roleConstraints}}
-        <span class="role-constraint-chip">
-          {{this.count}}× {{this.label}}
-          <button type="button" data-action="removeRoleConstraint" data-role="{{this.role}}" title="Remove this constraint">×</button>
-        </span>
-      {{/each}}
-    </div>
-  </section>
-
-  {{#if roleConstraintOverflow}}
-    <p class="auto-fill-warning">Role counts above add up to more than Count — Auto-Fill will trim the excess.</p>
-  {{/if}}
-
-  {{#if autoFillWarning}}
-    <p class="auto-fill-warning">{{autoFillWarning}}</p>
-  {{/if}}
-
-  <div class="builder-columns">
-
-    <section class="monster-browser">
       <div class="monster-filter-row">
         <input type="search" name="searchTerm" placeholder="Search monsters..." value="{{searchTerm}}" />
         <select name="crFilter">
@@ -145,6 +149,12 @@
             <option value="{{this.value}}" {{#if (eq ../crFilter this.value)}}selected{{/if}}>CR {{this.label}}</option>
           {{/each}}
         </select>
+        <label class="creature-type-filter">Creature Type
+          <select name="creatureTypeFilter">
+            <option value="any" {{#if (eq creatureTypeFilter "any")}}selected{{/if}}>Any</option>
+            {{#each creatureTypes}}<option value="{{this}}" {{#if (eq ../creatureTypeFilter this)}}selected{{/if}}>{{humanize this}}</option>{{/each}}
+          </select>
+        </label>
       </div>
       <div class="monster-filter-row monster-filter-row-secondary">
         <select name="sizeFilter">
@@ -175,22 +185,24 @@
             <option value="{{this.value}}" {{#if (eq ../roleFilter this.value)}}selected{{/if}}>{{this.label}}</option>
           {{/each}}
         </select>
-        <button type="button" data-action="computeRoles" {{#if rolesComputing}}disabled{{/if}} title="Classify monsters matching the current CR/Type/Size/Subtype/Habitat/search filters into roles (Brute/Tank/Skirmisher/Cleric/Caster) based on HP/AC/damage/spellcasting relative to same-CR monsters. Needed once before the Role filter above will match anything — narrow the other filters first to keep this fast.">
+        <button type="button" data-action="computeRoles" {{#if rolesComputing}}disabled{{/if}} title="Classify monsters matching the current filters into legacy CR-relative roles.">
           {{#if rolesComputing}}
             Computing…{{#if roleComputeProgress.total}} ({{roleComputeProgress.done}}/{{roleComputeProgress.total}}){{/if}}
           {{else}}
             Compute Roles
           {{/if}}
         </button>
+        <button type="button" class="inline-help-icon" data-action="showHelp" title="Legacy role-filter help" aria-label="Help: legacy role filters">?</button>
       </div>
-      <p class="role-heuristic-hint">Roles are a relative homebrew heuristic: <strong>Compute Roles</strong> compares the monsters currently matching the other filters within each CR. Run it again after changing that pool to tag newly included monsters.</p>
       <div class="monster-filter-row monster-filter-row-secondary">
+        <button type="button" data-action="inspectCombatTypes" {{#if combatTypesComputing}}disabled{{/if}} title="Classify filtered monsters using structured repeatable activities, independent of CR cohorts.">{{#if combatTypesComputing}}Inspecting Combat Types… ({{combatTypeProgress.done}}/{{combatTypeProgress.total}}){{else}}Inspect Combat Types{{/if}}</button>
+        <button type="button" class="inline-help-icon" data-action="showHelp" title="Combat-type classification help" aria-label="Help: combat-type classification">?</button>
         <button type="button" data-action="computeTacticalRoles" {{#if tacticalRolesComputing}}disabled{{/if}} title="Inspect structured dnd5e Actor, Item and Activity data for evidence-based tactical roles. Does not affect legacy filters or Auto-Fill.">
           {{#if tacticalRolesComputing}}Inspecting tactical roles… ({{tacticalRoleProgress.done}}/{{tacticalRoleProgress.total}}){{else}}Inspect Tactical Roles{{/if}}
         </button>
+        <button type="button" class="inline-help-icon" data-action="showHelp" title="Tactical role help" aria-label="Help: AP04 tactical roles">?</button>
         <button type="button" data-action="refreshTacticalRoles" {{#if tacticalRolesComputing}}disabled{{/if}} title="Reload current Actor data to check whether manual role corrections became outdated.">Refresh Tactical Roles</button>
       </div>
-      <p class="role-heuristic-hint">Tactical roles inspect the full enabled monster pool; Brute compares HP and melee damage within CR bands. Badges separate evidence confidence (Belegt / Wahrscheinlich) from tactical significance (Main / Secondary). Possible means evidence is insufficient. They do not affect XP or Auto-Fill. Manual corrections are shared by all GMs in this world.</p>
       <ul class="monster-list">
         {{#each monsters}}
           <li class="monster-entry" draggable="true" data-action="viewMonster" data-uuid="{{this.uuid}}" title="Click to view stat block, or drag onto the canvas to place a token">
@@ -199,8 +211,10 @@
             <span class="monster-cr">CR {{this.cr}}</span>
             <span class="monster-xp">{{#if this.xp}}{{this.xp}}{{else}}?{{/if}} XP</span>
             <span class="monster-source">{{this.sourceLabel}}</span>
+            {{#if this.combatTypeSummary}}<span class="combat-type-badges" title="{{this.combatTypeTitle}}">{{this.combatTypeSummary}}{{#if this.combatTypes.manual}} · manual{{/if}}</span>{{/if}}
+            {{#if this.canEditCombatTypes}}<button type="button" class="square-btn" data-action="editCombatTypes" data-combat-uuid="{{this.documentUuid}}" title="Set or clear world-wide combat-type assignment">Edit Types</button>{{/if}}
             {{#if this.tacticalRoleSummary}}<span class="tactical-role-badges" title="{{this.tacticalRoleTitle}}">{{this.tacticalRoleSummary}}{{#if this.tacticalRoleStale}} · possibly outdated{{/if}}</span>{{/if}}
-            {{#if this.canEditTacticalRoles}}<button type="button" class="square-btn" data-action="editTacticalRoles" data-uuid="{{this.uuid}}" title="Edit or reset world-wide tactical role correction">Edit Roles</button>{{/if}}
+            {{#if this.canEditTacticalRoles}}<button type="button" class="square-btn" data-action="editTacticalRoles" data-tactical-uuid="{{this.documentUuid}}" title="Edit or reset world-wide tactical role correction">Edit Roles</button>{{/if}}
             <button type="button" class="add-item-btn square-btn" data-action="addMonster" data-uuid="{{this.uuid}}" title="Add to encounter">+</button>
           </li>
         {{/each}}
@@ -233,42 +247,50 @@
       </div>
       <ul>
         {{#each encounterEntries}}
-          <li>
-            <span>{{this.count}}x <span class="entry-name-link" data-action="viewMonster" data-uuid="{{this.monster.uuid}}" title="Click to view stat block">{{this.monster.name}}</span> ({{#if this.effectiveXp}}{{this.effectiveXp}}{{else}}?{{/if}} XP each{{#if this.inLair}}, in lair{{/if}})</span>
-            {{#each this.roleLabels}}
-              <span class="role-badge">{{this}}</span>
-            {{/each}}
-            <span class="qty-buttons">
+          <li class="encounter-entry">
+            <details class="encounter-entry-details">
+              <summary class="entry-summary">
+                <strong>{{this.count}}× <span class="entry-name-link" data-action="viewMonster" data-uuid="{{this.monster.uuid}}" title="Click to view stat block">{{this.monster.name}}</span></strong>
+                <span class="entry-facts">CR {{this.monster.cr}} · {{#if this.effectiveXp}}{{this.effectiveXp}}{{else}}?{{/if}} XP each · {{this.combatTypeSummary}}</span>
+                {{#if this.transformationSummary}}<span class="entry-transformations">{{this.transformationSummary}}</span>{{/if}}
+              </summary>
+              <div class="entry-controls">
+                <button type="button" class="enhance-monster-btn" data-action="enhanceMonster" data-entry-id="{{this.entryId}}" data-uuid="{{this.monster.uuid}}" title="Configure this monster's Quick Preset and custom adjustments">Enhance{{#if this.isEnhanced}} · Enhanced{{/if}}</button>
+                {{#each this.roleLabels}}
+                  <span class="role-badge">{{this}}</span>
+                {{/each}}
               {{#if this.monster.hasLairActions}}
                 <label class="lair-toggle" title="Fighting in its own lair — adjusts XP to CR+1, matching the 2024/2025 Monster Manual's lair-action fix">
-                  <input type="checkbox" data-action="toggleLair" data-uuid="{{this.monster.uuid}}" {{#if this.inLair}}checked{{/if}} /> Lair
+                  <input type="checkbox" data-action="toggleLair" data-entry-id="{{this.entryId}}" data-uuid="{{this.monster.uuid}}" {{#if this.inLair}}checked{{/if}} /> Lair
                 </label>
               {{/if}}
               {{#if ../bossMode}}
-                <button type="button" class="eb-toggle-pill {{#if this.isBoss}}active{{/if}}" data-action="toggleBoss" data-uuid="{{this.monster.uuid}}" title="Mark this monster as the encounter's boss — enables Boss-ify scaling for it, whether it came from Auto-Fill or was added manually">Boss</button>
+                <button type="button" class="eb-toggle-pill {{#if this.isBoss}}active{{/if}}" data-action="toggleBoss" data-entry-id="{{this.entryId}}" data-uuid="{{this.monster.uuid}}" title="Mark this monster as the encounter's boss — enables Boss-ify scaling for it, whether it came from Auto-Fill or was added manually">Boss</button>
               {{/if}}
               {{#if this.isBoss}}
-                <button type="button" data-action="openBossifyDialog" data-uuid="{{this.monster.uuid}}" title="Preview and choose a difficulty tier to scale this boss's HP, damage, AC and ability scores">
+                <button type="button" data-action="openBossifyDialog" data-entry-id="{{this.entryId}}" data-uuid="{{this.monster.uuid}}" title="Preview and choose a difficulty tier to scale this boss's HP, damage, AC and ability scores">
                   Boss-ify{{#if this.bossifyTier}} ({{humanize this.bossifyTier}}){{/if}}…
                 </button>
                 {{#if this.bossifiedActorId}}
                   <button type="button" data-action="revertBossify" data-actor-id="{{this.bossifiedActorId}}" title="Restore this boss's original stats">Revert</button>
                 {{/if}}
               {{/if}}
-              <button type="button" class="eb-toggle-pill {{#if this.isElite}}active{{/if}}" data-action="toggleElite" data-uuid="{{this.monster.uuid}}" title="{{../eliteTooltip}}">Elite</button>
               {{#if this.isElite}}
                 {{#if this.bossifiedActorId}}
                   <button type="button" data-action="revertBossify" data-actor-id="{{this.bossifiedActorId}}" title="Restore this monster's original stats">Revert</button>
                 {{/if}}
               {{/if}}
-              <button type="button" class="eb-toggle-pill {{#if this.minionify}}active{{/if}}" data-action="toggleMinionify" data-uuid="{{this.monster.uuid}}" title="Convert to MCDM Minion stats (Flee, Mortals!) at Create Combat — fixed low HP and flat damage per hit for this CR, no AC/attack changes">Minion</button>
               {{#if this.minionifiedActorId}}
                 <button type="button" data-action="revertMinionify" data-actor-id="{{this.minionifiedActorId}}" title="Restore this monster's original stats">Revert</button>
               {{/if}}
-              <button type="button" data-action="removeMonster" data-uuid="{{this.monster.uuid}}">−</button>
+              {{#if this.customEnhancedActorId}}
+                <button type="button" data-action="revertCustomEnhancements" data-actor-id="{{this.customEnhancedActorId}}" title="Revert this monster's custom enhancements">Revert Enhancements</button>
+              {{/if}}
+              <button type="button" data-action="removeMonster" data-entry-id="{{this.entryId}}" data-uuid="{{this.monster.uuid}}">−</button>
               <button type="button" data-action="addMonster" data-uuid="{{this.monster.uuid}}">+</button>
-              <button type="button" class="delete-btn" data-action="deleteMonster" data-uuid="{{this.monster.uuid}}">×</button>
-            </span>
+              <button type="button" class="delete-btn" data-action="deleteMonster" data-entry-id="{{this.entryId}}" data-uuid="{{this.monster.uuid}}">×</button>
+              </div>
+            </details>
           </li>
         {{/each}}
       </ul>

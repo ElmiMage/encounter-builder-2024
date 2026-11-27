@@ -29,6 +29,7 @@
 import { computeBossifyScale, mergeTierConfig } from "./bossify-scaling.js";
 import { getMinionStats } from "./minion-scaling.js";
 import { computeHpForMode } from "./hp-formula.js";
+import { applyCustomAdjustmentsToActor, buildCustomBonusEffectChanges, hasCustomAdjustments, normalizeCustomAdjustments } from "./enhancement-model.js";
 
 const MODULE_ID = "encounter-builder-2024";
 
@@ -224,22 +225,24 @@ function buildMinionItemUpdates(actor, flatDamage) {
  * Minion (nothing to match — plain entries use a different, simpler
  * lookup of their own in encounter-builder-app.js).
  */
-export function findVariantActor(monsterUuid, { shouldBossify, tier, applyAC, applyHP, applyAbilities, applyDamageDice, shouldMinionify }) {
-  if (!shouldBossify && !shouldMinionify) return undefined;
+export function findVariantActor(monsterUuid, { shouldBossify, tier, applyAC, applyHP, applyAbilities, applyDamageDice, shouldMinionify, customAdjustments }) {
+  const custom = normalizeCustomAdjustments(customAdjustments);
+  const hasCustom = hasCustomAdjustments(custom);
+  if (!shouldBossify && !shouldMinionify && !hasCustom) return undefined;
   return game.actors.find((a) => {
     if (a.getFlag(MODULE_ID, "sourceUuid") !== monsterUuid) return false;
     if (a.prototypeToken.actorLink) return false;
+    const bossSnapshot = a.getFlag(MODULE_ID, "bossifySnapshot");
+    const minionSnapshot = a.getFlag(MODULE_ID, "minionifySnapshot");
     if (shouldBossify) {
-      const snap = a.getFlag(MODULE_ID, "bossifySnapshot");
-      return (
-        snap?.tier === tier &&
-        snap?.applyAC === applyAC &&
-        snap?.applyHP === applyHP &&
-        snap?.applyAbilities === applyAbilities &&
-        snap?.applyDamageDice === applyDamageDice
-      );
+      if (!(bossSnapshot?.tier === tier && bossSnapshot?.applyAC === applyAC && bossSnapshot?.applyHP === applyHP && bossSnapshot?.applyAbilities === applyAbilities && bossSnapshot?.applyDamageDice === applyDamageDice)) return false;
+    } else if (bossSnapshot) return false;
+    if (Boolean(minionSnapshot) !== Boolean(shouldMinionify)) return false;
+    if (hasCustom) {
+      const applied = a.getFlag(MODULE_ID, "customEnhancementSnapshot")?.config;
+      return JSON.stringify(normalizeCustomAdjustments(applied)) === JSON.stringify(custom);
     }
-    return Boolean(a.getFlag(MODULE_ID, "minionifySnapshot"));
+    return !a.getFlag(MODULE_ID, "customEnhancementSnapshot");
   });
 }
 
@@ -476,4 +479,89 @@ export async function scaleEncounterHp(actor, mode) {
     ui.notifications.error(`Encounter HP scaling failed for ${actor?.name ?? "actor"}: ${err.message}. Check the console (F12) for details.`);
     throw err;
   }
+}
+
+/** Apply per-entry custom values after HP mode and Elite/Minion transformation. */
+export async function enhanceActor(actor, adjustments) {
+  const config = normalizeCustomAdjustments(adjustments);
+  if (!hasCustomAdjustments(config)) return actor;
+  const before = actor.toObject();
+  const after = applyCustomAdjustmentsToActor(before, config).system;
+  const original = before.system;
+  const update = {};
+  for (const key of ["str", "dex", "con", "int", "wis", "cha"]) {
+    const value = after.abilities?.[key]?.value;
+    if (Number.isFinite(value) && value !== original.abilities?.[key]?.value) update[`system.abilities.${key}.value`] = value;
+  }
+  for (const key of ["max", "value"]) {
+    const value = after.attributes?.hp?.[key];
+    if (Number.isFinite(value) && value !== original.attributes?.hp?.[key]) update[`system.attributes.hp.${key}`] = value;
+  }
+  // dnd5e flat AC is an override and ignores ac.bonus; all other AC
+  // calculations accept an additive Active Effect on ac.bonus.
+  if (original.attributes?.ac?.calc === "flat" && after.attributes?.ac?.flat !== original.attributes?.ac?.flat) {
+    update["system.attributes.ac.flat"] = after.attributes.ac.flat;
+  }
+  for (const key of ["walk", "burrow", "climb", "fly", "swim"]) {
+    const value = after.attributes?.movement?.speeds?.[key];
+    if (Number.isFinite(value) && value !== original.attributes?.movement?.speeds?.[key]) update[`system.attributes.movement.speeds.${key}`] = value;
+  }
+  await actor.setFlag(MODULE_ID, "customEnhancementSnapshot", { config, system: original, appliedAt: Date.now() });
+  const hpFlat = config.hpFlat;
+  const hpPercent = config.hpPercent;
+  delete update["system.attributes.hp.max"];
+  delete update["system.attributes.hp.value"];
+  if (Object.keys(update).length) await actor.update(update);
+  if (hpFlat || hpPercent) {
+    const hp = actor.system.attributes?.hp;
+    const oldMax = Number(hp?.max) || 0;
+    const oldValue = Number.isFinite(Number(hp?.value)) ? Number(hp.value) : oldMax;
+    if (oldMax > 0) {
+      const newMax = Math.max(1, Math.round(oldMax * (1 + hpPercent / 100)) + hpFlat);
+      await actor.update({ "system.attributes.hp.max": newMax, "system.attributes.hp.value": Math.max(0, newMax - (oldMax - oldValue)) });
+    }
+  }
+  const effectChanges = buildCustomBonusEffectChanges(original, config);
+  if (effectChanges.length) {
+    const [effect] = await actor.createEmbeddedDocuments("ActiveEffect", [{
+      name: "Encounter Builder Enhancements",
+      img: "icons/svg/aura.svg",
+      origin: actor.uuid,
+      disabled: false,
+      transfer: false,
+      changes: effectChanges,
+      flags: { [MODULE_ID]: { customEnhancement: true } },
+    }]);
+    await actor.setFlag(MODULE_ID, "customEnhancementSnapshot", {
+      ...actor.getFlag(MODULE_ID, "customEnhancementSnapshot"),
+      effectId: effect?.id ?? null,
+    });
+  }
+  return actor;
+}
+
+export async function revertCustomEnhancements(actor) {
+  const snapshot = actor.getFlag(MODULE_ID, "customEnhancementSnapshot");
+  if (!snapshot?.system) return null;
+  const source = snapshot.system;
+  const updates = {};
+  for (const key of ["str", "dex", "con", "int", "wis", "cha"]) {
+    const value = source.abilities?.[key]?.value;
+    if (Number.isFinite(value)) updates[`system.abilities.${key}.value`] = value;
+  }
+  for (const key of ["max", "value"]) {
+    const value = source.attributes?.hp?.[key];
+    if (Number.isFinite(value)) updates[`system.attributes.hp.${key}`] = value;
+  }
+  if (source.attributes?.ac?.calc === "flat" && Number.isFinite(source.attributes?.ac?.flat)) updates["system.attributes.ac.flat"] = source.attributes.ac.flat;
+  for (const key of ["walk", "burrow", "climb", "fly", "swim"]) {
+    const value = source.attributes?.movement?.speeds?.[key];
+    if (Number.isFinite(value)) updates[`system.attributes.movement.speeds.${key}`] = value;
+  }
+  await actor.update(updates);
+  if (snapshot.effectId && actor.effects.get(snapshot.effectId)) {
+    await actor.deleteEmbeddedDocuments("ActiveEffect", [snapshot.effectId]);
+  }
+  await actor.unsetFlag(MODULE_ID, "customEnhancementSnapshot");
+  return actor;
 }

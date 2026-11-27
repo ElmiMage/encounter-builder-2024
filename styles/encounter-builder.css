@@ -1,4 +1,5 @@
 .encounter-builder-2024 {
+  container-type: size;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -94,8 +95,8 @@
 }
 
 .encounter-builder-2024 .scrollable-content {
-  flex: 1 1 auto;
-  overflow-y: auto;
+  flex: 1 1 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
@@ -167,7 +168,7 @@
   list-style: none;
   margin: 0;
   padding: 0;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
 }
@@ -341,30 +342,170 @@
 .encounter-builder-2024 .builder-columns {
   display: flex;
   gap: 1rem;
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
+  overflow: hidden;
+}
+
+.encounter-builder-2024 .encounter-composition {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+}
+
+.encounter-builder-2024 .composition-heading,
+.encounter-builder-2024 .combat-type-distribution {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.encounter-builder-2024 .composition-heading h3 {
+  margin: 0 auto 0 0;
+  flex: 0 0 auto;
+}
+
+.encounter-builder-2024 .composition-heading label,
+.encounter-builder-2024 .combat-type-distribution label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.encounter-builder-2024 .combat-type-distribution input[type="number"] {
+  width: 4.2rem;
+}
+
+.encounter-builder-2024 .combat-type-distribution .role-heuristic-hint {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+.encounter-builder-2024 .legacy-role-controls {
+  font-size: 0.9em;
 }
 
 .encounter-builder-2024 .monster-browser {
-  flex: 1 1 60%;
+  flex: 55 1 0;
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
+}
+
+.encounter-builder-2024 .compendium-tree {
+  flex: 0 1 auto;
+  max-block-size: 25%;
+  overflow: auto;
+}
+
+.encounter-builder-2024 .inline-help-icon {
+  flex: 0 0 auto;
+  inline-size: 1.55rem;
+  block-size: 1.55rem;
+  min-width: 0;
+  padding: 0;
+  border-radius: 50%;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.encounter-builder-2024 .creature-type-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.encounter-builder-2024 .creature-type-filter select {
+  min-width: 7rem;
 }
 
 .encounter-builder-2024 .encounter-list {
-  flex: 1 1 40%;
+  flex: 45 1 0;
   min-width: 0;
   border-left: 1px solid rgba(255, 255, 255, 0.15);
   padding-left: 1rem;
+}
+
+@container (max-width: 850px) {
+  .encounter-builder-2024 .scrollable-content {
+    overflow-y: auto;
+  }
+
+  .encounter-builder-2024 .builder-columns {
+    flex-direction: column;
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  .encounter-builder-2024 .monster-browser,
+  .encounter-builder-2024 .encounter-list {
+    flex: 1 0 auto;
+    min-height: 18rem;
+  }
+
+  .encounter-builder-2024 .encounter-list {
+    border-left: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.15);
+    padding: 0.75rem 0 0;
+  }
+}
+
+@container (max-height: 700px) {
+  .encounter-builder-2024 .scrollable-content {
+    overflow-y: auto;
+  }
+
+  .encounter-builder-2024 .builder-columns {
+    flex: 0 0 auto;
+    min-height: 24rem;
+    overflow: visible;
+  }
+
+  .encounter-builder-2024 .monster-browser,
+  .encounter-builder-2024 .encounter-list:not(.loot-plan-column) {
+    min-height: 18rem;
+  }
 }
 
 .encounter-builder-2024 .encounter-list ul {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+.encounter-builder-2024 .encounter-entry {
+  padding: 0.2rem 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.encounter-builder-2024 .entry-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.55rem;
+  cursor: pointer;
+  list-style-position: outside;
+}
+
+.encounter-builder-2024 .entry-facts,
+.encounter-builder-2024 .entry-transformations {
+  font-size: 0.82em;
+  opacity: 0.85;
+}
+
+.encounter-builder-2024 .entry-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  padding: 0.4rem 0 0.2rem 1rem;
 }
 
 /* Plain Encounter-tab list (not the multi-section Loot column) grows to
@@ -872,3 +1013,24 @@
 }
 
 .assistant-handoff-note { background: #edf4fa; color: #243746; border-left: 3px solid #356985; padding: 8px 10px; margin: 8px 0; font-size: 0.9em; }
+.enhance-monster-dialog { display: grid; gap: 0.65rem; max-height: 75vh; overflow: auto; padding: 0.25rem; }
+.enhance-monster-dialog fieldset { display: grid; gap: 0.4rem; border: 1px solid var(--color-border-light-2); border-radius: 4px; padding: 0.65rem; }
+.enhance-monster-dialog fieldset:first-of-type { display: flex; gap: 1rem; flex-wrap: wrap; }
+.enhance-monster-dialog .enhance-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.45rem 0.75rem; }
+.enhance-monster-dialog .enhance-grid label { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.enhance-monster-dialog input[type="number"],
+.enhance-monster-dialog select { width: 5rem; }
+.enhance-monster-dialog .preset-preview { margin: 0.35rem 0; font-weight: 600; }
+.enhance-monster-dialog .enhance-disabled { opacity: 0.55; }
+.enhance-monster-dialog footer { display: flex; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap; }
+.enhance-monster-btn { white-space: nowrap; }
+.enhance-monster-dialog .enhance-hint { margin: -0.25rem 0 0; font-size: 0.85em; opacity: 0.8; }
+.enhance-monster-dialog .enhancement-preview h4 { margin: 0.55rem 0 0.3rem; font: inherit; font-weight: 600; text-transform: none; }
+.enhance-monster-dialog .enhancement-preview h4[hidden] { display: none; }
+.enhance-monster-dialog .enhancement-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.4rem; }
+.enhance-monster-dialog .enhancement-tile { display: flex; flex-direction: column; gap: 0.15rem; padding: 0.4rem 0.55rem; border: 1px solid var(--color-border-light-2); border-left: 3px solid #4b9b65; border-radius: 4px; background: color-mix(in srgb, var(--color-cool-5) 25%, transparent); }
+.enhance-monster-dialog .enhancement-tile b { font-size: 0.95em; }
+@media (max-width: 520px) {
+  .enhance-monster-dialog .enhance-grid { grid-template-columns: 1fr; }
+  .enhance-monster-dialog .enhancement-tiles { grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr)); }
+}

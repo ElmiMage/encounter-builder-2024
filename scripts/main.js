@@ -58,6 +58,12 @@ Hooks.once("init", () => {
     scope: "world", config: false, type: Object, default: {},
   });
 
+  // World-shared manual combat-type assignments, keyed by canonical Actor UUID.
+  // Empty type lists are explicit GM decisions to keep a creature Unclassified.
+  game.settings.register("encounter-builder-2024", "combatTypeOverrides", {
+    scope: "world", config: false, type: Object, default: {},
+  });
+
   // User-facing preferences, shown under Configure Settings > Module
   // Settings. Client-scoped like the compendium selection above — these
   // are personal tool preferences for whichever GM opens the app, not a

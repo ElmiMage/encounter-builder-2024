@@ -3,22 +3,26 @@ import { listMonsterCompendiums, loadMonsterIndex, loadFullActor, getAvailableCr
 import { groupPacksBySource } from "./pack-grouping.js";
 import { computeSpiralPositions, clampToSceneBounds } from "./token-placement.js";
 import { autoFillEncounter, autoFillBossEncounter, autoFillEncounterWithRoles, autoFillBossEncounterWithRoles } from "./auto-fill.js";
+import { COMBAT_TYPES, COMBAT_TYPE_LABELS, applyCombatTypeOverride, classifyCombatTypes, autoFillEncounterByCombatTypes, autoFillBossEncounterByCombatTypes, normalizeCompositionPreset } from "./combat-types.js";
 import { pickCanvasPoint } from "./canvas-picker.js";
 import { createLootActor, suggestLootPlan, suggestSmoothedLootPlan, rerollMagicItems, rerollSingleItem, listItemCompendiums, loadItemIndex, getAvailableRarities, RARITY_TIERS } from "./loot-generator.js";
 import { getAvailableCategories } from "./item-categories.js";
 import { rollIndividualTreasureForEncounter } from "./individual-treasure-tables.js";
 import { humanizeToken, formatCR } from "./format.js";
-import { bossifyActor, revertBossify, minionifyActor, revertMinionify, scaleEncounterHp, findVariantActor } from "./monster-scaling.js";
+import { bossifyActor, revertBossify, minionifyActor, revertMinionify, scaleEncounterHp, enhanceActor, revertCustomEnhancements, findVariantActor } from "./monster-scaling.js";
+import { EnhanceMonsterDialog } from "./enhance-monster-dialog.js";
+import { applyCustomAdjustmentsToActor, hasCustomAdjustments, normalizeCustomAdjustments } from "./enhancement-model.js";
 import { BOSSIFY_TIERS, mergeTierConfig, resolveEntryVariant } from "./bossify-scaling.js";
 import { BossifyDialog } from "./bossify-dialog.js";
 import { ItemCustomizeDialog } from "./item-customize-dialog.js";
 import { resolveMinionXpMultiplier } from "./minion-scaling.js";
 import { computeMonsterRoles } from "./monster-role-data.js";
 import { ROLE_LABELS } from "./monster-roles.js";
-import { classifyTacticalRolePool, getTacticalRoleDisplay, getTacticalRoleLoadPlan, TACTICAL_ROLE_LABELS, TACTICAL_ROLES } from "./tactical-roles.js";
+import { classifyTacticalRolePool, getTacticalRoleDisplay, getTacticalRoleDocumentUuid, getTacticalRoleLoadPlan, getTacticalRoleOverride, TACTICAL_ROLE_LABELS, TACTICAL_ROLES } from "./tactical-roles.js";
 import { HandoffLedger, findMonsterForManualAdd, resolveHandoffPlan } from "./assistant-handoff.mjs";
 
 const { HandlebarsApplicationMixin, ApplicationV2 } = foundry.applications.api;
+const entryForTarget = (app, target) => app.encounter.get(target.dataset.entryId) ?? app.encounter.get(target.dataset.uuid);
 
 export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV2) {
   static DEFAULT_OPTIONS = {
@@ -29,13 +33,15 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
       icon: "fa-solid fa-dragon",
       resizable: true,
     },
-    position: { width: 960, height: 780 },
+    position: { width: 1280, height: 900 },
     actions: {
       showHelp: EncounterBuilderApp.#onShowHelp,
       syncParty: EncounterBuilderApp.#onSyncParty,
       toggleCompendium: EncounterBuilderApp.#onToggleCompendium,
       toggleCompendiumGroup: EncounterBuilderApp.#onToggleCompendiumGroup,
       computeRoles: EncounterBuilderApp.#onComputeRoles,
+      inspectCombatTypes: EncounterBuilderApp.#onInspectCombatTypes,
+      editCombatTypes: EncounterBuilderApp.#onEditCombatTypes,
       computeTacticalRoles: EncounterBuilderApp.#onComputeTacticalRoles,
       refreshTacticalRoles: EncounterBuilderApp.#onRefreshTacticalRoles,
       editTacticalRoles: EncounterBuilderApp.#onEditTacticalRoles,
@@ -51,6 +57,8 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
       revertBossify: EncounterBuilderApp.#onRevertBossify,
       toggleElite: EncounterBuilderApp.#onToggleElite,
       toggleMinionify: EncounterBuilderApp.#onToggleMinionify,
+      enhanceMonster: EncounterBuilderApp.#onEnhanceMonster,
+      revertCustomEnhancements: EncounterBuilderApp.#onRevertCustomEnhancements,
       revertMinionify: EncounterBuilderApp.#onRevertMinionify,
       createCombat: EncounterBuilderApp.#onCreateCombat,
       autoFill: EncounterBuilderApp.#onAutoFill,
@@ -149,6 +157,12 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
   roleConstraints = [];
   roleConstraintDraftRole = "brute";
   roleConstraintDraftCount = 1;
+  compositionMode = "combatTypes";
+  combatTypeDistribution = { frontline: 0, backline: 0, caster: 0 };
+  /** @type {Map<string, object>} UUID -> filter-independent combat-type classification */
+  combatTypeData = new Map();
+  combatTypesComputing = false;
+  combatTypeProgress = null;
 
   // Persists <details> open/closed state across re-renders — a full
   // render replaces the DOM from scratch, which would otherwise reset
@@ -318,11 +332,14 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
     return monsters
       .map(
         (m) => {
-          const evaluation = this.tacticalRoleData.get(m.uuid);
-          const override = game.settings.get("encounter-builder-2024", "tacticalRoleOverrides")?.[m.uuid];
+          const evaluation = this.tacticalRoleData.get(m.documentUuid);
+          const override = getTacticalRoleOverride(game.settings.get("encounter-builder-2024", "tacticalRoleOverrides"), m);
           const display = getTacticalRoleDisplay(evaluation, override);
           const roles = display.roles.filter((role) => role.status !== "Unklar");
           const stale = display.stale;
+          const combatTypes = this.combatTypeData.get(m.documentUuid);
+          const combatOverride = Boolean(combatTypes?.manual);
+          const combatSummary = combatTypes?.types?.length ? combatTypes.types.map((type) => COMBAT_TYPE_LABELS[type]).join(" · ") : combatTypes ? "Unclassified" : "";
           const autoEvidence = evaluation ? Object.entries(evaluation.roles).map(([role, data]) => `${TACTICAL_ROLE_LABELS[role]}: ${data.status} — ${data.reason}`).join("; ") : "Automatic evidence not computed";
           return `
         <li class="monster-entry" draggable="true" data-action="viewMonster" data-uuid="${this.#escapeHtml(m.uuid)}" title="Click to view stat block, or drag onto the canvas to place a token">
@@ -332,7 +349,9 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
           <span class="monster-xp">${m.xp ? this.#escapeHtml(m.xp) : "?"} XP</span>
           <span class="monster-source">${this.#escapeHtml(m.sourceLabel)}</span>
           ${roles.length ? `<span class="tactical-role-badges" title="Automatic evidence: ${this.#escapeHtml(autoEvidence)}">${this.#escapeHtml(roles.map((role) => role.label).join(", "))}${override ? " · manual" : ""}${stale ? " · possibly outdated" : ""}</span>` : ""}
-          ${(evaluation || override) ? `<button type="button" class="square-btn" data-action="editTacticalRoles" data-uuid="${this.#escapeHtml(m.uuid)}" title="Edit or reset world-wide tactical role correction">Edit Roles</button>` : ""}
+          ${combatSummary ? `<span class="combat-type-badges" title="${this.#escapeHtml(combatTypes.reason)}">${this.#escapeHtml(combatSummary)}${combatOverride ? " · manual" : ""}</span>` : ""}
+          ${combatTypes ? `<button type="button" class="square-btn" data-action="editCombatTypes" data-combat-uuid="${this.#escapeHtml(m.documentUuid)}" title="Set or clear world-wide combat-type assignment">Edit Types</button>` : ""}
+          ${(evaluation || override) ? `<button type="button" class="square-btn" data-action="editTacticalRoles" data-tactical-uuid="${this.#escapeHtml(m.documentUuid)}" title="Edit or reset world-wide tactical role correction">Edit Roles</button>` : ""}
           <button type="button" class="add-item-btn square-btn" data-action="addMonster" data-uuid="${this.#escapeHtml(m.uuid)}" title="Add to encounter">+</button>
         </li>`
         }
@@ -522,6 +541,12 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
       difficulty: this.difficulty,
       searchTerm: this.searchTerm,
       desiredCount: this.desiredCount,
+      combatTypeDistribution: this.combatTypeDistribution,
+      combatTypeRows: COMBAT_TYPES.map((type) => ({ type, label: COMBAT_TYPE_LABELS[type], count: this.combatTypeDistribution[type] ?? 0 })),
+      compositionMode: this.compositionMode,
+      compositionOverflow: COMBAT_TYPES.reduce((sum, type) => sum + (this.combatTypeDistribution[type] ?? 0), 0) > this.desiredCount,
+      combatTypesComputing: this.combatTypesComputing,
+      combatTypeProgress: this.combatTypeProgress,
       creatureTypeFilter: this.creatureTypeFilter,
       creatureTypes,
       crFilter: this.crFilter,
@@ -564,13 +589,14 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
       })),
       compendiumTreeOpen: this.compendiumTreeOpen,
       monsters: filtered.map((monster) => {
-        const evaluation = this.tacticalRoleData.get(monster.uuid);
-        const override = game.settings.get("encounter-builder-2024", "tacticalRoleOverrides")?.[monster.uuid];
+        const evaluation = this.tacticalRoleData.get(monster.documentUuid);
+        const override = getTacticalRoleOverride(game.settings.get("encounter-builder-2024", "tacticalRoleOverrides"), monster);
         const display = getTacticalRoleDisplay(evaluation, override);
         const stale = display.stale;
         const shownRoles = display.roles.filter((role) => role.status !== "Unklar");
         const automaticEvidence = evaluation ? Object.entries(evaluation.roles).map(([role, data]) => `${TACTICAL_ROLE_LABELS[role]}: ${data.status} / ${evaluation.significance?.[role] ?? "Possible"} — ${data.reason}`).join("; ") : "Automatic evidence not computed";
-        return { ...monster, tacticalRoles: shownRoles, tacticalRoleSummary: shownRoles.filter((r) => r.status !== "Unklar").map((r) => `${r.label} (${r.significance})`).join(", "), tacticalRoleTitle: `Automatic evidence: ${automaticEvidence}`, tacticalRoleStale: stale, canEditTacticalRoles: Boolean(evaluation || override) };
+        const combatTypes = this.combatTypeData.get(monster.documentUuid);
+        return { ...monster, combatTypes, combatTypeSummary: combatTypes ? (combatTypes.types?.map((type) => COMBAT_TYPE_LABELS[type]).join(" · ") || "Unclassified") : "", combatTypeTitle: combatTypes ? `${combatTypes.reason} Evidence: ${combatTypes.evidence.map((fact) => `${fact.source}: ${fact.detail}`).join("; ")}` : "Combat types not inspected", canEditCombatTypes: Boolean(combatTypes), tacticalRoles: shownRoles, tacticalRoleSummary: shownRoles.filter((r) => r.status !== "Unklar").map((r) => `${r.label} (${r.significance})`).join(", "), tacticalRoleTitle: `Automatic evidence: ${automaticEvidence}`, tacticalRoleStale: stale, canEditTacticalRoles: Boolean(evaluation || override) };
       }),
       tacticalRolesComputing: this.tacticalRolesComputing,
       tacticalRoleProgress: this.tacticalRoleProgress,
@@ -588,15 +614,21 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
         // the same creature), this could offer a Revert button for the
         // wrong one. Returns undefined (no Revert button) for a plain entry,
         // since findVariantActor() only matches Boss/Elite/Minion variants.
-        const worldActor = findVariantActor(e.monster.uuid, resolveEntryVariant(e));
+        const worldActor = findVariantActor(e.monster.uuid, { ...resolveEntryVariant(e), customAdjustments: e.customAdjustments });
         return {
           ...e,
+          entryId: e.entryId ?? e.monster.uuid,
+          isEnhanced: Boolean(e.isElite || e.minionify || hasCustomAdjustments(e.customAdjustments)),
+          enhancedActorId: (e.isElite || e.minionify || hasCustomAdjustments(e.customAdjustments)) ? (worldActor?.id ?? null) : null,
+          customEnhancedActorId: hasCustomAdjustments(e.customAdjustments) ? (worldActor?.id ?? null) : null,
           effectiveXp: this.#getEffectiveXp(e),
           // worldActor is already exactly the matching variant (or
           // undefined) from findVariantActor() above — no need to
           // re-check its snapshot flag here too.
           bossifiedActorId: (e.isBoss || e.isElite) ? (worldActor?.id ?? null) : null,
           minionifiedActorId: e.minionify ? (worldActor?.id ?? null) : null,
+          combatTypeSummary: this.combatTypeData.get(e.monster.documentUuid)?.types?.map((type) => COMBAT_TYPE_LABELS[type]).join(" · ") || "Unclassified",
+          transformationSummary: [e.isElite && "Elite", e.minionify && "Minion", e.inLair && "Lair", e.isBoss && "Boss"].filter(Boolean).join(" · "),
           // Whatever roles this monster is currently tagged with (empty if
           // roles were never computed for it, e.g. it was added manually
           // and Auto-Fill/Compute Roles never ran against its filters) —
@@ -768,6 +800,25 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
       this.#clampRoleConstraintDraftCount();
       this.render();
     });
+    for (const type of COMBAT_TYPES) {
+      const slotInput = this.element.querySelector(`[name="${type}Slots"]`);
+      const updateCombatTypeCount = (ev) => {
+        this.combatTypeDistribution[type] = Math.max(0, Math.min(this.desiredCount, Number(ev.target.value) || 0));
+      };
+      // Keep the model current while the GM edits a number field. Some
+      // browser/test input paths do not emit a blur/change before another
+      // control causes ApplicationV2 to re-render, which otherwise resets
+      // the visible value back to the previous distribution.
+      slotInput?.addEventListener("input", updateCombatTypeCount);
+      slotInput?.addEventListener("change", (ev) => {
+        updateCombatTypeCount(ev);
+        this.render();
+      });
+    }
+    this.element.querySelector('[name="compositionMode"]')?.addEventListener("change", (ev) => {
+      this.compositionMode = ev.target.value;
+      this.render();
+    });
     this.element.querySelector('[name="bossMode"]')?.addEventListener("change", (ev) => {
       this.bossMode = ev.target.checked;
       // Toggling Boss Mode changes how many Count slots are actually
@@ -917,7 +968,7 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
           <p><strong>Party Level / Party Size / Difficulty</strong> set how much total XP this encounter is allowed to spend. <strong>Sync from Party</strong> fills Level and Size in automatically from your world's Party.</p>
 
           <h3>Building the Encounter</h3>
-          <p>Pick which compendiums to draw from, filter the monster list, and click <strong>+</strong> to add monsters (click a monster's name instead to preview its stat block first) — or use <strong>Auto-Fill Remaining</strong> to fill the rest of the budget automatically with matching monsters. You can also drag a monster's name straight onto the map to place a single plain token immediately, without going through the list below.</p>
+          <p>Pick which compendiums to draw from, filter the monster list, and click <strong>+</strong> to add monsters (click a monster's name instead to preview its stat block first) — or use <strong>Auto-Fill Encounter</strong> to fill available slots with matching monsters while respecting the XP budget. Creature Type is one shared filter: it narrows both this browser list and the Auto-Fill candidate pool. Choose <strong>Any</strong> to clear it. You can also drag a monster's name straight onto the map to place a single plain token immediately, without going through the list below.</p>
           <p><strong>Boss Encounter</strong>: when checked, Auto-Fill spends most of the budget on one strong "boss" creature and the rest on a few supporting monsters, instead of spreading it evenly.</p>
           <p><strong>Boss</strong> (button on an entry): marks that monster as the boss, whether Auto-Fill picked it or you added it yourself. Only one monster can be the boss at a time.</p>
           <p><strong>Boss-ify…</strong>: opens a dialog to make the boss tougher. Pick RAW (no change), Moderate, High, or Deadly — this scales the boss's HP and damage up (with a small boost to AC and ability scores too), so a single boss can actually threaten a whole party.</p>
@@ -930,9 +981,10 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
           <p><strong>Save As… / Load / Delete</strong> (below "Encounter"): save the current monster list, party config, and any already-rolled Treasure Hoard as a named preset — visible to every GM in this world, so a prepared encounter can be pulled back up in a later session.</p>
 
           <h3>Encounter Composition</h3>
-          <p><strong>Compute Roles</strong>: classifies the currently filtered monster list into <strong>Brute</strong> (high HP), <strong>Tank</strong> (high AC), <strong>Skirmisher</strong> (hits hard relative to its own HP), <strong>Cleric</strong> (Wisdom-based spellcasting), or <strong>Caster</strong> (Intelligence/Charisma-based spellcasting) — a homebrew heuristic comparing each monster to others of the same CR, not from any book. Narrow the list first (CR/Type/etc.) to keep this fast; results stay cached for the rest of the session, and a monster's role badge shows up next to it in the Encounter list once known.</p>
-          <p><strong>Any Role</strong> filter: once roles are computed, narrows the monster list to just one role, alongside the other search filters.</p>
-          <p><strong>Roles</strong> builder (next to Auto-Fill): reserve a number of Auto-Fill slots for a specific role — pick a role and a count, click <strong>+</strong> to add it as a chip, click a chip's × to remove it. The count dropdown only ever offers what's actually still available out of Count. Works together with Boss Encounter too: the boss always takes one slot for itself and is never role-constrained, only the remaining supporting monsters are. Roles are computed automatically if needed when you click Auto-Fill, so there's no need to click Compute Roles first.</p>
+          <p><strong>Total Count</strong> sets how many creatures Auto-Fill aims to select. Frontline, Backline and Caster slot counts reserve those functions; slots left unassigned are filled without a combat-type constraint. If the requested slot total is too high, or too few matching creatures fit under the XP budget, the builder reports the remaining slots. It does not silently substitute a creature of a different requested type. A hybrid with several tags fills at most one requested slot.</p>
+          <p><strong>Combat types</strong> (Frontline / Backline / Caster) are inferred from repeatable structured monster activities. Unclear entries can remain untagged. Use <strong>Inspect Combat Types</strong> to classify the currently filtered pool. These categories are separate from both the legacy CR-relative roles and AP04 tactical profiles.</p>
+          <p><strong>Legacy role constraints</strong> use CR-relative homebrew roles: <strong>Brute</strong> (high HP), <strong>Tank</strong> (high AC), <strong>Skirmisher</strong> (high damage relative to HP), <strong>Cleric</strong> (Wisdom-based spellcasting), and <strong>Caster</strong> (Intelligence/Charisma-based spellcasting). <strong>Compute Roles</strong> classifies the currently filtered list, and <strong>Any Role</strong> narrows the browser to a known role. Results are cached for the session; recompute after changing the candidate pool to include newly matched monsters. These are heuristics, not book rules.</p>
+          <p><strong>AP04 Tactical Roles</strong> inspect structured dnd5e Actor, Item and Activity evidence across the enabled monster pool. Confidence (Belegt / Wahrscheinlich) is separate from tactical significance (Main / Secondary); Possible means evidence is insufficient. This profile is informational and does not change XP or Auto-Fill. Manual corrections are shared by GMs in this world; use <strong>Refresh Tactical Roles</strong> to check whether changed Actor data made them outdated.</p>
 
           <h3>Individual Treasure</h3>
           <p>Rolls <strong>Individual Treasure</strong> — the coins and small items each creature in the encounter is carrying.</p>
@@ -1047,6 +1099,62 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
     this.render();
   }
 
+  /** Cache intrinsic combat-type analysis per Actor UUID, not per UI filter/CR cohort. */
+  static async #ensureCombatTypesComputed(scope) {
+    const unique = [...new Map(scope.map((monster) => [monster.documentUuid ?? monster.uuid, monster])).values()];
+    const missing = unique.filter((monster) => !this.combatTypeData.has(monster.documentUuid ?? monster.uuid));
+    if (!missing.length || this.combatTypesComputing) return;
+    this.combatTypesComputing = true;
+    this.combatTypeProgress = { done: 0, total: missing.length };
+    this.render();
+    for (const monster of missing) {
+      try {
+        const uuid = monster.documentUuid ?? monster.uuid;
+        const actor = await loadFullActor(uuid);
+        const overrides = game.settings.get("encounter-builder-2024", "combatTypeOverrides") ?? {};
+        this.combatTypeData.set(uuid, applyCombatTypeOverride(classifyCombatTypes(actor), overrides[uuid]));
+      } catch (err) {
+        console.warn(`Encounter Builder | combat-type analysis failed for "${monster.name}"`, err);
+        this.combatTypeData.set(monster.documentUuid ?? monster.uuid, { types: [], primary: null, confidence: "unclear", evidence: [], reason: "Actor-Daten konnten nicht geladen werden." });
+      }
+      this.combatTypeProgress.done++;
+      if (this.combatTypeProgress.done % 10 === 0 || this.combatTypeProgress.done === missing.length) this.render();
+    }
+    this.combatTypesComputing = false;
+    this.combatTypeProgress = null;
+    this.render();
+  }
+
+  static async #onInspectCombatTypes() {
+    await EncounterBuilderApp.#ensureCombatTypesComputed.call(this, this.#getFilteredMonsters());
+  }
+  static async #onEditCombatTypes(event, target) {
+    if (!game.user?.isGM) return ui.notifications.warn("Only a GM can edit world-wide combat-type assignments.");
+    const uuid = target.dataset.combatUuid;
+    const monster = this.monsterIndex.find((entry) => (entry.documentUuid ?? entry.uuid) === uuid) ?? [...this.encounter.values()].find((entry) => (entry.monster.documentUuid ?? entry.monster.uuid) === uuid)?.monster;
+    const currentResult = this.combatTypeData.get(uuid);
+    if (!monster || !currentResult) return;
+    const overrides = game.settings.get("encounter-builder-2024", "combatTypeOverrides") ?? {};
+    const current = overrides[uuid]?.types ?? currentResult.types ?? [];
+    const result = await foundry.applications.api.DialogV2.input({
+      window: { title: `Combat Types — ${monster.name}` },
+      content: `<p>Comma-separated categories. Use “Unclassified” to exclude this Actor from every typed slot while keeping it in the neutral pool.</p><p>Allowed: Frontline, Backline, Caster, Unclassified. Leave empty to restore automatic classification.</p><div class="form-group"><label>Combat types</label><input type="text" name="types" value="${this.#escapeHtml(current.join(", "))}" /></div>`,
+      ok: { label: "Save" },
+    });
+    if (result === undefined) return;
+    const text = String(result.types ?? "").trim();
+    const values = text ? text.split(",").map((value) => value.trim().toLowerCase()) : [];
+    const unclassified = values.length === 1 && ["unclassified", "ungeklärt"].includes(values[0]);
+    const types = [...new Set(values.map((value) => COMBAT_TYPES.find((type) => type === value || COMBAT_TYPE_LABELS[type].toLowerCase() === value)).filter(Boolean))];
+    if (text && !types.length && !unclassified) return ui.notifications.warn("No recognized combat types were entered; use Frontline, Backline, Caster, or Unclassified.");
+    const next = { ...overrides };
+    if (!text) delete next[uuid];
+    else next[uuid] = { types: unclassified ? [] : types };
+    if (monster.uuid && monster.uuid !== uuid) delete next[monster.uuid];
+    await game.settings.set("encounter-builder-2024", "combatTypeOverrides", next);
+    this.combatTypeData.set(uuid, applyCombatTypeOverride(classifyCombatTypes(await loadFullActor(uuid)), next[uuid]));
+    this.render();
+  }
   static async #onComputeRoles(event, target) {
     await EncounterBuilderApp.#ensureRolesComputed.call(this, this.#getMonstersExcluding("role"));
   }
@@ -1064,6 +1172,8 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
     // current search/filter selection, so inspect the complete enabled index.
     const scope = this.monsterIndex;
     const toLoad = getTacticalRoleLoadPlan(scope, this.tacticalRoleData, forceRefresh);
+    const invalidUuidCount = scope.filter((monster) => !getTacticalRoleDocumentUuid(monster)).length;
+    if (invalidUuidCount) console.warn(`Encounter Builder | skipped ${invalidUuidCount} monster entries without a canonical Actor UUID`);
     this.tacticalRolesComputing = true;
     this.tacticalRoleProgress = { done: 0, total: toLoad.length || scope.length };
     this.render();
@@ -1071,13 +1181,13 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
     const actors = [];
     if (!forceRefresh) {
       for (const monster of scope) {
-        const cached = this.tacticalRoleData.get(monster.uuid);
+        const cached = this.tacticalRoleData.get(monster.documentUuid);
         if (cached?.actor) actors.push(cached.actor);
       }
     }
     for (const monster of toLoad) {
       try {
-        const actor = await loadFullActor(monster.uuid);
+        const actor = await loadFullActor(monster.documentUuid);
         if (actor) actors.push(actor);
       } catch (err) {
         console.warn(`Encounter Builder | tactical role data failed for "${monster.name}"`, err);
@@ -1100,13 +1210,14 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
       ui.notifications.warn("Only a GM can edit world-wide tactical role corrections.");
       return;
     }
-    const uuid = target.dataset.uuid;
-    const monster = this.monsterIndex.find((entry) => entry.uuid === uuid) ?? [...this.encounter.values()].find((entry) => entry.monster.uuid === uuid)?.monster;
+    const uuid = target.dataset.tacticalUuid;
+    const monster = this.monsterIndex.find((entry) => entry.documentUuid === uuid) ?? [...this.encounter.values()].find((entry) => entry.monster.documentUuid === uuid)?.monster;
     const evaluation = this.tacticalRoleData.get(uuid);
     if (!monster || !evaluation) return;
     const overrides = game.settings.get("encounter-builder-2024", "tacticalRoleOverrides") ?? {};
-    const current = Array.isArray(overrides[uuid]?.roles)
-      ? overrides[uuid].roles.filter((role) => TACTICAL_ROLES.includes(role))
+    const currentOverride = getTacticalRoleOverride(overrides, monster);
+    const current = Array.isArray(currentOverride?.roles)
+      ? currentOverride.roles.filter((role) => TACTICAL_ROLES.includes(role))
       : Object.entries(evaluation.roles).filter(([, value]) => value.status !== "Unklar").map(([role]) => role);
     const result = await foundry.applications.api.DialogV2.input({
       window: { title: `Tactical Roles — ${monster.name}` },
@@ -1123,6 +1234,7 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
     const next = { ...overrides };
     if (!text) delete next[uuid];
     else next[uuid] = { roles, signature: evaluation.signature };
+    if (monster.uuid && monster.uuid !== uuid) delete next[monster.uuid];
     await game.settings.set("encounter-builder-2024", "tacticalRoleOverrides", next);
     this.render();
   }
@@ -1188,12 +1300,12 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
 
   static #onRemoveMonster(event, target) {
     const uuid = target.dataset.uuid;
-    const existing = this.encounter.get(uuid);
+    const existing = entryForTarget(this, target);
     if (!existing) return;
     this.#captureScroll(".encounter-list");
     const count = this.handoffLedger.adjustManual(uuid, -1, existing.count);
-    if (count <= 0) this.encounter.delete(uuid);
-    else existing.count = count;
+    if (existing.count <= 1) this.encounter.delete(existing.entryId ?? uuid);
+    else existing.count -= 1;
     this.render();
   }
 
@@ -1201,14 +1313,38 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
   static #onDeleteMonster(event, target) {
     this.#captureScroll(".encounter-list");
     const uuid = target.dataset.uuid;
-    this.encounter.delete(uuid);
-    this.handoffLedger.forget(uuid);
+    const entry = entryForTarget(this, target);
+    this.encounter.delete(entry?.entryId ?? uuid);
+    if (!entry?.entryId) this.handoffLedger.forget(uuid);
+    this.render();
+  }
+
+  static #onEnhanceMonster(event, target) {
+    const entry = this.encounter.get(target.dataset.entryId) ?? this.encounter.get(target.dataset.uuid);
+    if (entry) new EnhanceMonsterDialog(entry, this).render({ force: true });
+  }
+
+  /** Apply a configuration to one stable encounter entry; split one creature from a counted stack when needed. */
+  applyEnhancement(entry, preset, customAdjustments) {
+    let target = entry;
+    if (entry.count > 1) {
+      entry.count -= 1;
+      target = { ...entry, entryId: crypto.randomUUID(), count: 1, customAdjustments: structuredClone(entry.customAdjustments ?? {}) };
+      this.encounter.set(target.entryId, target);
+    }
+    target.isElite = preset === "elite";
+    target.minionify = preset === "minion";
+    if (preset !== "normal") {
+      target.isBoss = false;
+      target.bossifyTier = null;
+    }
+    target.customAdjustments = normalizeCustomAdjustments(customAdjustments);
     this.render();
   }
 
   /** Marks/unmarks an encounter entry as fighting in its own lair — only shown for monsters with hasLairActions, adjusts XP-budget spending via #getEffectiveXp. */
   static #onToggleLair(event, target) {
-    const entry = this.encounter.get(target.dataset.uuid);
+    const entry = entryForTarget(this, target);
     if (!entry) return;
     entry.inLair = target.checked;
     this.render();
@@ -1244,7 +1380,7 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
    * the other two directions).
    */
   static #onToggleBoss(event, target) {
-    const entry = this.encounter.get(target.dataset.uuid);
+    const entry = entryForTarget(this, target);
     if (!entry) return;
     const makingBoss = !entry.isBoss;
 
@@ -1271,7 +1407,7 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
    * SAME entry, same pattern as those two already use with each other.
    */
   static #onToggleElite(event, target) {
-    const entry = this.encounter.get(target.dataset.uuid);
+    const entry = entryForTarget(this, target);
     if (!entry) return;
     entry.isElite = !entry.isElite;
     if (entry.isElite) {
@@ -1284,7 +1420,7 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
 
   /** Opens the Boss-ify preview dialog for this encounter entry — only shown for the entry currently marked isBoss (set by #onAutoFill or manually via #onToggleBoss). The dialog writes its chosen settings (bossifyTier + apply* flags) back onto the entry itself and re-renders this app when closed via Apply. */
   static #onOpenBossifyDialog(event, target) {
-    const entry = this.encounter.get(target.dataset.uuid);
+    const entry = entryForTarget(this, target);
     if (!entry) return;
     new BossifyDialog(entry, this).render({ force: true });
   }
@@ -1299,7 +1435,7 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
 
   /** Marks/unmarks an encounter entry for Minion-ify — unlike Boss, not exclusive ACROSS entries: any number of entries can be minions at once. It IS mutually exclusive with Boss and Elite status on the SAME entry though — a monster can't be both, so marking it a minion steps it down from boss/elite if it currently is one. Applied at Create Combat, like Boss-ify. */
   static #onToggleMinionify(event, target) {
-    const entry = this.encounter.get(target.dataset.uuid);
+    const entry = entryForTarget(this, target);
     if (!entry) return;
     entry.minionify = !entry.minionify;
     if (entry.minionify && (entry.isBoss || entry.isElite)) {
@@ -1317,6 +1453,13 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
     const actor = game.actors.get(target.dataset.actorId);
     if (!actor) return;
     await revertMinionify(actor);
+    this.render();
+  }
+
+  static async #onRevertCustomEnhancements(event, target) {
+    const actor = game.actors.get(target.dataset.actorId);
+    if (!actor) return;
+    await revertCustomEnhancements(actor);
     this.render();
   }
 
@@ -1346,6 +1489,43 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
 
     const pool = this.#getFilteredMonsters();
 
+    if (this.compositionMode === "combatTypes") {
+      if (COMBAT_TYPES.reduce((sum, type) => sum + (this.combatTypeDistribution[type] ?? 0), 0) > this.desiredCount) {
+        this.autoFillWarning = "Frontline, Backline and Caster slots exceed the total Count. Adjust the distribution before filling.";
+        this.render();
+        return;
+      }
+      const classificationScope = [...pool, ...currentEntries.map((entry) => entry.monster)];
+      await EncounterBuilderApp.#ensureCombatTypesComputed.call(this, classificationScope);
+      const classifications = new Map(classificationScope.map((monster) => [monster.uuid, this.combatTypeData.get(monster.documentUuid ?? monster.uuid)]).filter(([, value]) => value));
+      // Existing transformations (Minion, Lair, Elite) count at the same effective XP as the budget bar.
+      const normalizedExisting = currentEntries.map((entry) => ({ ...entry, monster: { ...entry.monster, xp: this.#getEffectiveXp(entry) } }));
+      const bossShare = game.settings.get("encounter-builder-2024", "bossBudgetSharePercent") / 100;
+      const result = this.bossMode
+        ? autoFillBossEncounterByCombatTypes(budget, this.desiredCount, pool, classifications, this.combatTypeDistribution, normalizedExisting, bossShare)
+        : autoFillEncounterByCombatTypes(budget, this.desiredCount, pool, classifications, this.combatTypeDistribution, normalizedExisting);
+      for (const entry of result.entries) {
+        if (result.bossUuid && entry.monster.uuid === result.bossUuid) {
+          entry.isBoss = true;
+          entry.bossifyTier = null;
+          EncounterBuilderApp.#clearBossifyExcept(this.encounter, entry);
+        }
+        const existing = [...this.encounter.values()].find((e) => e.monster.uuid === entry.monster.uuid && !e.isBoss && !e.isElite && !e.minionify && !hasCustomAdjustments(e.customAdjustments));
+        const count = this.handoffLedger.adjustManual(entry.monster.uuid, entry.count, existing?.count ?? 0);
+        if (existing) {
+          existing.count = count;
+          if (entry.isBoss) { existing.isBoss = true; existing.bossifyTier ??= null; }
+        } else {
+          entry.count = count;
+          const key = this.encounter.has(entry.monster.uuid) ? crypto.randomUUID() : entry.monster.uuid;
+          entry.entryId = key;
+          this.encounter.set(key, entry);
+        }
+      }
+      this.autoFillWarning = result.warning;
+      this.render();
+      return;
+    }
     // Role constraints work in Boss Mode too — they just never apply to
     // the boss itself (picked purely by budget fit, same as plain Boss
     // Encounter); one Count slot always goes to the boss, and constraints
@@ -1356,7 +1536,7 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
     // themselves (trims + warns) — not re-checked here, so this always
     // reflects the actual result even if the UI's own roleConstraintOverflow
     // warning was somehow stale.
-    const roleConstraints = this.roleConstraints.filter((c) => c.count > 0);
+    const roleConstraints = this.compositionMode === "legacyRoles" ? this.roleConstraints.filter((c) => c.count > 0) : [];
 
     // Make sure roleData actually covers THIS pool before relying on it —
     // see #ensureRolesComputed for why (switching filters after the last
@@ -1387,7 +1567,7 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
         // #clearBossifyExcept).
         EncounterBuilderApp.#clearBossifyExcept(this.encounter, entry);
       }
-      const existing = this.encounter.get(entry.monster.uuid);
+      const existing = [...this.encounter.values()].find((e) => e.monster.uuid === entry.monster.uuid && !e.isBoss && !e.isElite && !e.minionify && !hasCustomAdjustments(e.customAdjustments));
       const count = this.handoffLedger.adjustManual(entry.monster.uuid, entry.count, existing?.count ?? 0);
       if (existing) {
         existing.count = count;
@@ -1397,7 +1577,9 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
         }
       } else {
         entry.count = count;
-        this.encounter.set(entry.monster.uuid, entry);
+        const key = this.encounter.has(entry.monster.uuid) ? crypto.randomUUID() : entry.monster.uuid;
+        entry.entryId = key;
+        this.encounter.set(key, entry);
       }
     }
     this.autoFillWarning = result.warning;
@@ -1462,8 +1644,12 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
       partyLevel: this.partyLevel,
       partySize: this.partySize,
       difficulty: this.difficulty,
+      compositionMode: this.compositionMode,
+      combatTypeDistribution: { ...this.combatTypeDistribution },
+      roleConstraints: this.roleConstraints.map(({ role, count }) => ({ role, count })),
       monsters: [...this.encounter.values()].map((e) => ({
         uuid: e.monster.uuid,
+        entryId: e.entryId,
         count: e.count,
         inLair: e.inLair,
         isBoss: e.isBoss,
@@ -1474,6 +1660,7 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
         applyHP: e.applyHP,
         applyAbilities: e.applyAbilities,
         applyDamageDice: e.applyDamageDice,
+        customAdjustments: normalizeCustomAdjustments(e.customAdjustments),
       })),
     };
     if (this.hoardPlan) {
@@ -1520,6 +1707,11 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
     this.partyLevel = preset.partyLevel;
     this.partySize = preset.partySize;
     this.difficulty = preset.difficulty;
+    const composition = normalizeCompositionPreset(preset, this.desiredCount, Object.keys(ROLE_LABELS));
+    this.compositionMode = composition.compositionMode;
+    this.combatTypeDistribution = composition.combatTypeDistribution;
+    this.roleConstraints = composition.roleConstraints;
+    this.#clampRoleConstraintDraftCount();
 
     const monsterEntries = preset.monsters ?? preset.entries ?? [];
     const newEncounter = new Map();
@@ -1530,8 +1722,10 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
         missingCount++;
         continue;
       }
-      newEncounter.set(entry.uuid, {
+      const key = entry.entryId ?? (newEncounter.has(entry.uuid) ? crypto.randomUUID() : entry.uuid);
+      newEncounter.set(key, {
         monster,
+        entryId: key,
         count: entry.count,
         inLair: entry.inLair,
         isBoss: entry.isBoss,
@@ -1542,6 +1736,7 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
         applyHP: entry.applyHP,
         applyAbilities: entry.applyAbilities,
         applyDamageDice: entry.applyDamageDice,
+        customAdjustments: normalizeCustomAdjustments(entry.customAdjustments),
       });
     }
     this.encounter = newEncounter;
@@ -1641,7 +1836,7 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
     // isElite, minionify, and the apply* checkboxes along too, since
     // they're needed once actors are actually spawned below.
     const spawnList = [...this.encounter.values()].flatMap(
-      ({ monster, count, isBoss, bossifyTier, isElite, minionify, applyAC, applyHP, applyAbilities, applyDamageDice }) =>
+      ({ monster, count, isBoss, bossifyTier, isElite, minionify, applyAC, applyHP, applyAbilities, applyDamageDice, customAdjustments }) =>
         Array(count).fill({
           monster,
           isBoss: Boolean(isBoss),
@@ -1652,6 +1847,7 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
           applyHP,
           applyAbilities,
           applyDamageDice,
+          customAdjustments: normalizeCustomAdjustments(customAdjustments),
         })
     );
 
@@ -1675,10 +1871,11 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
     // tokens share one HP pool with their Actor, so sharing an Actor across
     // multiple linked tokens would mean damaging one damages all of them.
     const scaledActorReuse = new Map();
-    const variantKeyFor = (monster, shouldBossify, bossifyTier, shouldMinionify, applyAC, applyHP, applyAbilities, applyDamageDice) => {
-      if (shouldBossify) return `boss:${monster.uuid}:${bossifyTier}:${applyAC}:${applyHP}:${applyAbilities}:${applyDamageDice}`;
-      if (shouldMinionify) return `minion:${monster.uuid}`;
-      return null;
+    const variantKeyFor = (monster, shouldBossify, bossifyTier, shouldMinionify, applyAC, applyHP, applyAbilities, applyDamageDice, customAdjustments) => {
+      const custom = hasCustomAdjustments(customAdjustments) ? JSON.stringify(normalizeCustomAdjustments(customAdjustments)) : "";
+      if (shouldBossify) return `boss:${monster.uuid}:${bossifyTier}:${applyAC}:${applyHP}:${applyAbilities}:${applyDamageDice}:${custom}`;
+      if (shouldMinionify) return `minion:${monster.uuid}:${custom}`;
+      return custom ? `custom:${monster.uuid}:${custom}` : null;
     };
 
     for (let i = 0; i < spawnList.length; i++) {
@@ -1698,7 +1895,8 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
         effectiveApplyAC,
         effectiveApplyHP,
         effectiveApplyAbilities,
-        effectiveApplyDamageDice
+        effectiveApplyDamageDice,
+        spawnList[i].customAdjustments
       );
 
       // Plain (non-Boss/Minion) entries keep the original lookup: any world
@@ -1722,12 +1920,14 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
             applyAbilities: effectiveApplyAbilities,
             applyDamageDice: effectiveApplyDamageDice,
             shouldMinionify,
+            customAdjustments: spawnList[i].customAdjustments,
           })
         : game.actors.find(
             (a) =>
               a.getFlag("encounter-builder-2024", "sourceUuid") === monster.uuid &&
               !a.getFlag("encounter-builder-2024", "bossifySnapshot") &&
-              !a.getFlag("encounter-builder-2024", "minionifySnapshot")
+              !a.getFlag("encounter-builder-2024", "minionifySnapshot") &&
+              !a.getFlag("encounter-builder-2024", "customEnhancementSnapshot")
           );
 
       if (!worldActor) {
@@ -1787,6 +1987,14 @@ export class EncounterBuilderApp extends HandlebarsApplicationMixin(ApplicationV
             await scaleEncounterHp(worldActor, this.encounterHpMode);
           } catch (err) {
             console.warn(`Encounter Builder | Encounter HP scaling failed for "${worldActor.name}"`, err);
+          }
+        }
+
+        if (hasCustomAdjustments(spawnList[i].customAdjustments)) {
+          try {
+            await enhanceActor(worldActor, spawnList[i].customAdjustments);
+          } catch (err) {
+            console.warn(`Encounter Builder | Custom enhancement failed for "${worldActor.name}"`, err);
           }
         }
 

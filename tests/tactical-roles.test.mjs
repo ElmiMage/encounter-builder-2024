@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyTacticalRoles, classifyTacticalRolePool, extractTacticalCapabilities, getTacticalRoleDisplay, getTacticalRoleLoadPlan } from "../scripts/tactical-roles.js";
+import { classifyTacticalRoles, classifyTacticalRolePool, extractTacticalCapabilities, getTacticalRoleDisplay, getTacticalRoleDocumentUuid, getTacticalRoleLoadPlan, getTacticalRoleOverride } from "../scripts/tactical-roles.js";
+import { getCanonicalActorUuid, loadMonsterIndex } from "../scripts/compendium-browser.js";
 
 const activity = (type, extra = {}) => ({ type, name: type, ...extra });
 const attack = (name, range, formula) => activity("attack", { name, attack: { type: range === 5 ? "melee" : "ranged" }, range: range == null ? {} : { value: range, long: range >= 30 ? range * 4 : undefined, units: "ft" }, labels: { damage: [{ formula }] } });
@@ -104,10 +105,66 @@ test("manual selection can replace several automatic roles while preserving the 
 });
 
 test("role results are reused from cache until explicit refresh", () => {
-  const pool = [{ uuid: "Actor.one" }, { uuid: "Compendium.pack.Actor.two" }];
-  const cache = new Map([["Actor.one", {}]]);
-  assert.deepEqual(getTacticalRoleLoadPlan(pool, cache).map((entry) => entry.uuid), ["Compendium.pack.Actor.two"]);
-  assert.deepEqual(getTacticalRoleLoadPlan(pool, cache, true).map((entry) => entry.uuid), pool.map((entry) => entry.uuid));
+  const pool = [
+    { uuid: "Compendium.pack.one", documentUuid: "Compendium.module.pack.Actor.one" },
+    { uuid: "Compendium.pack.two", documentUuid: "Compendium.module.pack.Actor.two" },
+  ];
+  const cache = new Map([["Compendium.module.pack.Actor.one", {}]]);
+  assert.deepEqual(getTacticalRoleLoadPlan(pool, cache).map((entry) => entry.documentUuid), ["Compendium.module.pack.Actor.two"]);
+  assert.deepEqual(getTacticalRoleLoadPlan(pool, cache, true).map((entry) => entry.documentUuid), pool.map((entry) => entry.documentUuid));
+});
+
+test("canonical role UUIDs distinguish same-name pack entries and world Actors", () => {
+  const firstPack = { documentName: "Actor", collection: "module.creatures", getUuid: (id) => `Compendium.module.creatures.Actor.${id}` };
+  const secondPack = { documentName: "Actor", collection: "world.custom", getUuid: (id) => `Compendium.world.custom.Actor.${id}` };
+  const first = getCanonicalActorUuid(firstPack, "sameId0000000001");
+  const second = getCanonicalActorUuid(secondPack, "sameId0000000001");
+  assert.equal(first, "Compendium.module.creatures.Actor.sameId0000000001");
+  assert.notEqual(first, second, "different compendium collections must not collide even for identical IDs/names");
+  assert.equal(getTacticalRoleDocumentUuid({ documentUuid: first }), first);
+  assert.notEqual(getTacticalRoleDocumentUuid({ documentUuid: first }), getTacticalRoleDocumentUuid({ documentUuid: "Actor.sameId0000000001" }));
+  assert.equal(getCanonicalActorUuid({ ...firstPack, documentName: "Item" }, "sameId0000000001"), null);
+});
+
+test("missing, malformed, or throwing compendium UUID providers are rejected without fallback", () => {
+  assert.equal(getCanonicalActorUuid({ documentName: "Actor", getUuid: () => "Compendium.pack.Actor" }, "id00000000000001"), null);
+  assert.equal(getCanonicalActorUuid({ documentName: "Actor", getUuid: () => "Actor.id00000000000001" }, "id00000000000001"), null);
+  assert.equal(getCanonicalActorUuid({ documentName: "Actor", getUuid: () => { throw new Error("bad id"); } }, "id00000000000001"), null);
+  assert.equal(getCanonicalActorUuid({ documentName: "Actor", getUuid: () => "Compendium.pack.Actor.id00000000000001" }, ""), null);
+  assert.equal(getTacticalRoleDocumentUuid({ uuid: "Compendium.pack.id00000000000001" }), null);
+  assert.deepEqual(getTacticalRoleLoadPlan([{ uuid: "Compendium.pack.id00000000000001" }], new Map()), []);
+});
+
+test("legacy manual role overrides remain visible and move cleanly to canonical identity on edit", () => {
+  const monster = { uuid: "Compendium.module.creatures.old-id", documentUuid: "Compendium.module.creatures.Actor.old-id" };
+  const legacy = { roles: ["support"], signature: "sig" };
+  const canonical = { roles: ["controller"], signature: "sig2" };
+  assert.equal(getTacticalRoleOverride({ [monster.uuid]: legacy }, monster), legacy);
+  assert.equal(getTacticalRoleOverride({ [monster.uuid]: legacy, [monster.documentUuid]: canonical }, monster), canonical);
+  const next = { [monster.uuid]: legacy, [monster.documentUuid]: canonical };
+  delete next[monster.uuid];
+  assert.equal(getTacticalRoleOverride(next, monster), canonical);
+});
+
+test("loadMonsterIndex keeps legacy source UUIDs while using Foundry canonical Actor UUIDs for role identity", async () => {
+  const originalGame = globalThis.game;
+  const pack = {
+    documentName: "Actor",
+    collection: "module.creatures",
+    metadata: { packageType: "module", packageName: "creatures", label: "Creatures" },
+    getUuid: (id) => `Compendium.module.creatures.Actor.${id}`,
+    getIndex: async () => [{ _id: "sameId0000000001", name: "Duplicate Name", type: "npc", img: "x.webp", system: { details: { cr: 2, type: { value: "beast" } } } }],
+  };
+  globalThis.game = { packs: [pack], modules: new Map(), system: { title: "dnd5e" } };
+  try {
+    const monsters = await loadMonsterIndex([pack.collection]);
+    assert.equal(monsters.length, 1);
+    assert.equal(monsters[0].uuid, "Compendium.module.creatures.sameId0000000001");
+    assert.equal(monsters[0].documentUuid, "Compendium.module.creatures.Actor.sameId0000000001");
+  } finally {
+    if (originalGame === undefined) delete globalThis.game;
+    else globalThis.game = originalGame;
+  }
 });
 
 test("invalid CR actors never share a brute comparison cohort", () => {
